@@ -64,15 +64,38 @@ function mixHex(a, b, t) {
   return `#${q(r1, r2)}${q(g1, g2)}${q(b1, b2)}`;
 }
 
-// 记忆层级 → 颜色：0=biscuit 绿底，2a 起白底；文字 浅灰→灰→黑
+// ---- 对比度工具（WCAG 2.1）----
+// 相对亮度：0(黑)~1(白)
+function relLum(hex) {
+  const ch = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(v => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+}
+function contrastRatio(a, b) {
+  const l1 = relLum(a), l2 = relLum(b);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+// 反推「与底色对比度 = ratio」的中性灰（用于保底，保证任何底色上都读得清）
+// 取 4.6 而非 4.5：色值取整后仍能守住 4.5:1
+function grayForContrast(bgHex, ratio = 4.6) {
+  const target = Math.max(0, Math.min(1, (relLum(bgHex) + 0.05) / ratio - 0.05));
+  const c = target <= 0.0031308 ? target * 12.92 : 1.055 * Math.pow(target, 1 / 2.4) - 0.055;
+  const v = Math.round(Math.max(0, Math.min(1, c)) * 255).toString(16).padStart(2, '0');
+  return `#${v}${v}${v}`;
+}
+
+// 记忆层级 → 颜色：0=biscuit 绿底白字（品牌态），2a 起白底；文字随记忆加深单调变深
+// 旧实现的 bug：底色变浅时文字也变浅（同相位），mem=1 时浅灰压浅绿，对比度仅 ~1.1:1
 function memColors(mem) {
   const a = Math.max(1, S.maxMem);
-  const m = Math.min(mem || 0, 3 * a);
-  const bg = mixHex(S.rowBg, '#ffffff', m / (2 * a));
-  let text;
-  if (m <= a)          text = mixHex(S.rowText, '#bdbdbd', m / a);
-  else if (m <= 2 * a) text = mixHex('#bdbdbd', '#8f8f8f', (m - a) / a);
-  else                 text = mixHex('#8f8f8f', '#111111', (m - 2 * a) / a);
+  const m = Math.max(0, Math.min(mem || 0, 3 * a));
+  const bg = mixHex(S.rowBg, '#ffffff', Math.min(1, m / (2 * a)));
+  if (m === 0) return { bg, text: S.rowText }; // 品牌态保留绿底白字
+
+  // 底色越白 → 文字越黑；幂次让前几级就压到深色，避免中间态发灰看不清
+  const t = Math.pow(Math.min(1, m / (3 * a)), 0.35);
+  let text = mixHex(S.rowText, '#000000', t);
+  if (contrastRatio(text, bg) < 4.5) text = grayForContrast(bg); // 兜底：任何档位 ≥ 4.5:1
   return { bg, text };
 }
 
@@ -219,9 +242,10 @@ function render() {
     row.appendChild(left);
     if (w.red > 0) {
       // 红标块不显示数字，深度随标记量连续变化：maxMarks 次右滑到底 = 纯红，左轻滑逐级减淡
+      // 25% 起步：保证第一次标记就看得见（旧实现从纯白起混，1/3 深度只是浅粉、贴在浅色行上看不出）
       const depth = Math.min(1, w.red / (RED_PER_MARK * Math.max(1, S.maxMarks)));
       const rb = el('div', 'redblock');
-      rb.style.background = mixHex('#ffffff', S.redColor, depth);
+      rb.style.background = mixHex('#ffffff', S.redColor, 0.25 + 0.75 * depth);
       row.appendChild(rb);
       row.style.paddingRight = '26px';
     }
@@ -651,7 +675,7 @@ async function boot() {
 }
 
 // Service Worker 注册（仅 https/localhost）
-const SW_VERSION = 'v1103d';
+const SW_VERSION = 'v1103e';
 console.log(`biscuit 前端版本 ${SW_VERSION}`); // 诊断用：控制台可见当前版本
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   // 自愈：清掉所有旧版本缓存（只保留当前 biscuit-v10），防止老 SW 反复喂旧代码

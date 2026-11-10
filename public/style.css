@@ -88,7 +88,7 @@ main { height: 100%; overflow-y: auto; padding-top: calc(env(safe-area-inset-top
 }
 .card.known .row { opacity: .35; }
 .w { font-size: 17px; }
-.p { font-size: 13px; color: inherit; opacity: .65; margin-left: 8px; }
+.p { font-size: 13px; color: inherit; opacity: .8; margin-left: 8px; }
 .badge { font-size: 12px; color: var(--muted); flex-shrink: 0; }
 
 /* 红标记色块：右缘竖条，宽 = 行高/4，红色深度表示标记层级 */
@@ -100,12 +100,15 @@ main { height: 100%; overflow-y: auto; padding-top: calc(env(safe-area-inset-top
   pointer-events: none;
 }
 
-/* 滑动提示 */
+/* 滑动提示：贴行底显示，不压住单词；固定深色字，任何行底色上都可读 */
 .hint {
-  position: absolute; top: 50%; transform: translateY(-50%);
-  font-size: 17px; opacity: 0; transition: opacity .15s;
+  position: absolute; bottom: 3px;
+  font-size: 10px; line-height: 1.2; letter-spacing: .06em;
+  color: #1a1a1a;
+  opacity: 0; transition: opacity .15s;
   pointer-events: none;
   background: #fff;
+  padding: 0 4px;
 }
 .hint.left  { left: 16px; }
 .hint.right { right: 16px; }
