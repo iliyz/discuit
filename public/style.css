@@ -100,20 +100,6 @@ main { height: 100%; overflow-y: auto; padding-top: calc(env(safe-area-inset-top
   pointer-events: none;
 }
 
-/* 滑动提示：贴行底显示，不压住单词；固定深色字，任何行底色上都可读 */
-.hint {
-  position: absolute; bottom: 3px;
-  font-size: 10px; line-height: 1.2; letter-spacing: .06em;
-  color: #1a1a1a;
-  opacity: 0; transition: opacity .15s;
-  pointer-events: none;
-  background: #fff;
-  padding: 0 4px;
-}
-.hint.left  { left: 16px; }
-.hint.right { right: 16px; }
-.row.swiping .hint.show { opacity: 1; }
-
 /* 删除动画 */
 .card.removing .row { transition: opacity .25s, transform .25s; opacity: 0; transform: translateX(-100%); }
 

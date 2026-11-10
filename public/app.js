@@ -38,14 +38,7 @@ function clampInt(v, lo, hi, dflt) {
   return Math.min(hi, Math.max(lo, n));
 }
 
-function loadSettings() {
-  let s;
-  try {
-    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
-    s = { ...DEFAULT_SETTINGS, ...saved, fns: [...(saved.fns || DEFAULT_SETTINGS.fns)] };
-  } catch {
-    s = { ...DEFAULT_SETTINGS, fns: [...DEFAULT_SETTINGS.fns] };
-  }
+function normalizeSettings(s) {
   // 老版本存下的值可能越界（如 maxMarks 曾允许到 10、分界值互相穿越），统一夹一次再回显
   s.maxMem = clampInt(s.maxMem, 1, MAX_MEM_CAP, DEFAULT_SETTINGS.maxMem);
   s.maxMarks = clampInt(s.maxMarks, 1, MAX_MARKS_CAP, DEFAULT_SETTINGS.maxMarks);
@@ -54,7 +47,57 @@ function loadSettings() {
   if (!Array.isArray(s.fns) || s.fns.length !== 3) s.fns = [...DEFAULT_SETTINGS.fns];
   return s;
 }
-function saveSettings() { localStorage.setItem(SETTINGS_KEY, JSON.stringify(S)); applySettings(); }
+
+function loadSettings() {
+  let s;
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+    s = { ...DEFAULT_SETTINGS, ...saved, fns: [...(saved.fns || DEFAULT_SETTINGS.fns)] };
+  } catch {
+    s = { ...DEFAULT_SETTINGS, fns: [...DEFAULT_SETTINGS.fns] };
+  }
+  return normalizeSettings(s);
+}
+
+function saveSettings() { localStorage.setItem(SETTINGS_KEY, JSON.stringify(S)); applySettings(); scheduleSettingsPush(); }
+
+/* ---------- 设置云同步（存云端 D1 config 表，跨设备） ---------- */
+// 冲突策略：启动时服务器覆盖本地（单人应用，不做字段级合并）
+let settingsPushTimer;
+function scheduleSettingsPush() {
+  // 防抖 800ms：拖滑杆时每帧都触发 saveSettings，避免每个中间值打一次接口
+  clearTimeout(settingsPushTimer);
+  settingsPushTimer = setTimeout(pushSettings, 800);
+}
+// 静默推送：不打扰用户（不用 api()，避免口令失效时后台请求弹出登录框）
+async function pushSettings() {
+  const t = getToken();
+  if (!t) return;
+  try {
+    await fetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
+      body: JSON.stringify(S),
+    });
+  } catch {} // 离线/网络抖动/401 一律静默，下次修改设置时再推
+}
+// 启动时拉取：服务器有值 → 覆盖本地；无值 → 把本地推上去；失败静默忽略
+// 注意：必须在口令验证通过后调用（api() 会在未登录时弹登录框）
+async function syncSettingsFromServer() {
+  const res = await api('/api/settings');
+  if (!res.ok) return;
+  const { settings } = await res.json();
+  if (settings && typeof settings === 'object' && !Array.isArray(settings)) {
+    // 服务器值覆盖本地；服务器可能缺新增字段，用 loadSettings 的合并/夹紧逻辑 normalize
+    S = normalizeSettings({ ...DEFAULT_SETTINGS, ...settings, fns: [...(Array.isArray(settings.fns) ? settings.fns : DEFAULT_SETTINGS.fns)] });
+    saveSettings();       // 写回本地 + 触发防抖推送（同值回写无害）
+    applySettings();
+    syncSettingsUI();
+    render();
+  } else {
+    pushSettings(); // 服务器无值：本地为准，推上去
+  }
+}
 
 // 颜色混合 a→b，t∈[0,1]
 function mixHex(a, b, t) {
@@ -250,10 +293,6 @@ function render() {
       row.style.paddingRight = '26px';
     }
 
-    const hintL = el('div', 'hint left');
-    const hintR = el('div', 'hint right');
-    row.append(hintL, hintR);
-
     // 翻转浮层：锚在行顶、同宽、覆盖在列表之上（不挤压列表）
     const panel = el('div', 'flip-panel hidden');
     const head = el('div', 'fp-head');
@@ -296,8 +335,6 @@ const LIGHT = 44;      // 轻滑阈值（大距离阈值 bigAt 在 bindCard 内�
 
 function bindCard(card, w) {
   const row = card.querySelector('.row');
-  const hintL = card.querySelector('.hint.left');
-  const hintR = card.querySelector('.hint.right');
   let startX = 0, startY = 0, dx = 0, active = false;
   let totalMove = 0; // 本次 pointer 序列累计位移（>8px 一律不算点击）
   let bigAt = 140;   // 「大距离」阈值：随行宽自适应，防止手机上普通轻滑被误判成移到底部
@@ -322,10 +359,6 @@ function bindCard(card, w) {
     }
     if (!dragMoved) return;
     row.style.transform = `translateX(${dx}px)`;
-    hintL.textContent = dx < -bigAt ? '⤓ 底部' : '＋1 记住';
-    hintL.classList.toggle('show', dx < -LIGHT);
-    hintR.textContent = dx > bigAt ? '⚑ 标记' : '－1';
-    hintR.classList.toggle('show', dx > LIGHT);
   });
 
   const finish = async (ev) => {
@@ -338,7 +371,6 @@ function bindCard(card, w) {
     }
     if (!dragMoved) { return; }
     row.classList.remove('swiping');
-    hintL.classList.remove('show'); hintR.classList.remove('show');
     row.style.transform = '';
 
     if (dx <= -bigAt) {
@@ -652,6 +684,10 @@ applySettings();
 
 /* ---------- 启动 ---------- */
 async function boot() {
+  // 设置云同步先行：服务器覆盖本地必须发生在任何 render() 之前，否则首帧会闪旧配色。
+  // 失败静默（离线/网络抖动不阻塞主流程，继续用本地设置）。
+  try { await syncSettingsFromServer(); } catch {}
+
   const cached = localStorage.getItem('biscuit_words');
   if (cached) { try { words = JSON.parse(cached); render(); } catch {} }
 
@@ -675,7 +711,7 @@ async function boot() {
 }
 
 // Service Worker 注册（仅 https/localhost）
-const SW_VERSION = 'v1103e';
+const SW_VERSION = 'v1103f';
 console.log(`biscuit 前端版本 ${SW_VERSION}`); // 诊断用：控制台可见当前版本
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   // 自愈：清掉所有旧版本缓存（只保留当前 biscuit-v10），防止老 SW 反复喂旧代码

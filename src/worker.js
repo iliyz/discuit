@@ -47,6 +47,8 @@ export default {
       if (m && req.method === 'PATCH')  return patchWord(env, Number(m[1]), req);
       if (m && req.method === 'DELETE') return deleteWord(env, Number(m[1]));
       if (url.pathname === '/api/password' && req.method === 'POST') return changePassword(env, req);
+      if (url.pathname === '/api/settings' && req.method === 'GET') return getSettings(env);
+      if (url.pathname === '/api/settings' && req.method === 'PUT') return putSettings(env, req);
       if (url.pathname === '/api/lookup' && req.method === 'GET') {
         const q = (url.searchParams.get('q') || '').trim();
         if (!q || q.length > 64) return json({ error: 'invalid q' }, 400);
@@ -140,6 +142,33 @@ async function patchWord(env, id, req) {
 async function deleteWord(env, id) {
   const info = await env.DB.prepare('DELETE FROM words WHERE id = ?1').bind(id).run();
   if (info.meta.changes === 0) return json({ error: 'not found' }, 404);
+  return json({ ok: true });
+}
+
+// ---- 设置云同步：复用 config 表（key='settings'，value=整包 JSON 字符串）----
+// 单人应用，不做字段级合并，整存整取
+const SETTINGS_VALUE_MAX = 4096; // 防滥用上限：序列化后的 JSON 字符串长度
+
+async function getSettings(env) {
+  const row = await env.DB.prepare(`SELECT value FROM config WHERE key = 'settings'`).first().catch(() => null);
+  if (!row) return json({ settings: null });
+  try {
+    return json({ settings: JSON.parse(row.value) });
+  } catch {
+    return json({ settings: null }); // 云端值损坏时按无值处理，前端会用本地值接管
+  }
+}
+
+async function putSettings(env, req) {
+  const body = await req.json().catch(() => null);
+  // 最基本校验：必须是可 JSON 序列化的普通对象（非数组/null），且序列化后 ≤ 上限
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'invalid settings' }, 400);
+  let text;
+  try { text = JSON.stringify(body); } catch { return json({ error: 'invalid settings' }, 400); }
+  if (!text || text.length > SETTINGS_VALUE_MAX) return json({ error: 'settings too large' }, 400);
+  await env.DB.prepare(
+    `INSERT INTO config (key, value) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1`
+  ).bind(text).run();
   return json({ ok: true });
 }
 
