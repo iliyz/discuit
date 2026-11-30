@@ -219,17 +219,50 @@ function toast(msg) {
 }
 
 /* ---------- 发音 ---------- */
+const SPEAK_TIMEOUT_MS = 300; // 点击后 300ms 内 mp3 未真正出声 → 本地 TTS 秒播兜底
+
 function speak(word, audioUrl) {
   const trySynth = () => {
     const u = new SpeechSynthesisUtterance(word);
     u.lang = 'en-US';
-    speechSynthesis.cancel();
+    // Android Chrome 首次 getVoices() 可能为空：有英文声则选用，没有也照常 speak()（用浏览器默认语音）
+    try {
+      const enVoice = (speechSynthesis.getVoices() || [])
+        .find(v => (v.lang || '').toLowerCase().startsWith('en'));
+      if (enVoice) u.voice = enVoice;
+    } catch {}
+    speechSynthesis.cancel(); // 先掐掉上一次未结束的合成，避免叠加
     speechSynthesis.speak(u);
   };
-  if (S.voice === 'tts') { trySynth(); return; }
+  if (S.voice === 'tts') { trySynth(); return; } // tts 模式不变：直接合成，不引入定时器
+
   const url = audioUrl || `https://dict.youdao.com/dictvoice?type=2&audio=${encodeURIComponent(word)}`;
   const a = new Audio(url);
-  a.play().catch(trySynth);
+  let fallbackDone = false; // TTS 兜底只触发一次；playing 与 timeout 竞速，先到者胜
+  let playing = false;      // mp3 是否真正开始出声（以 playing 事件为准，不用 canplay/loadstart）
+  let timer = null;
+
+  const triggerFallback = () => {
+    if (fallbackDone || playing) return;
+    fallbackDone = true;
+    clearTimeout(timer);
+    timer = null;
+    trySynth();
+  };
+
+  a.addEventListener('playing', () => {
+    playing = true;
+    clearTimeout(timer);
+    timer = null;
+    // 超时已用 TTS 秒播：迟到的原生音频直接暂停，让用户听完 TTS，不叠音
+    if (fallbackDone) a.pause();
+  });
+  a.addEventListener('error', triggerFallback); // 与 play().catch 共用标志位，不会重复兜底
+
+  timer = setTimeout(triggerFallback, SPEAK_TIMEOUT_MS);
+  // 不取消 mp3 请求（后续缓存方案可能复用），只是不再等它
+  const playPromise = a.play();
+  if (playPromise && typeof playPromise.catch === 'function') playPromise.catch(triggerFallback);
 }
 
 /* ---------- 渲染 ---------- */
@@ -711,7 +744,7 @@ async function boot() {
 }
 
 // Service Worker 注册（仅 https/localhost）
-const SW_VERSION = 'v1103f';
+const SW_VERSION = 'v1103g';
 console.log(`biscuit 前端版本 ${SW_VERSION}`); // 诊断用：控制台可见当前版本
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   // 自愈：清掉所有旧版本缓存（只保留当前 biscuit-v10），防止老 SW 反复喂旧代码
