@@ -236,7 +236,9 @@ function speak(word, audioUrl) {
   };
   if (S.voice === 'tts') { trySynth(); return; } // tts 模式不变：直接合成，不引入定时器
 
-  const url = audioUrl || `https://dict.youdao.com/dictvoice?type=2&audio=${encodeURIComponent(word)}`;
+  // 同域音频代理：服务端按 word 查 D1 决定音源（dictionaryapi mp3 优先、无则有道），
+  // 并在 Cloudflare 边缘 Cache API 缓存（30 天）。audioUrl 参数保留但不再使用（避免动调用点）。
+  const url = `/audio?word=${encodeURIComponent(word)}`;
   const a = new Audio(url);
   let fallbackDone = false; // TTS 兜底只触发一次；playing 与 timeout 竞速，先到者胜
   let playing = false;      // mp3 是否真正开始出声（以 playing 事件为准，不用 canplay/loadstart）
@@ -744,7 +746,7 @@ async function boot() {
 }
 
 // Service Worker 注册（仅 https/localhost）
-const SW_VERSION = 'v1103g';
+const SW_VERSION = 'v1103h';
 console.log(`biscuit 前端版本 ${SW_VERSION}`); // 诊断用：控制台可见当前版本
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   // 自愈：清掉所有旧版本缓存（只保留当前 biscuit-v10），防止老 SW 反复喂旧代码

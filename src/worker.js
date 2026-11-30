@@ -29,10 +29,110 @@ async function auth(req, env) {
   return { ok: false, res: json({ error: 'unauthorized' }, 401) };
 }
 
+// ---- 音频代理：GET /audio?word=xxx（公开静态资源，不走 /api 鉴权）----
+// 音源优先级与收录时保持一致：D1 里存好的 dictionaryapi mp3 → 无则 fallback 有道 dictvoice
+// 缓存：Cloudflare Cache API（caches.default），跨设备共享，30 天；失败响应不缓存，前端走 TTS 兜底
+const AUDIO_WORD_RE = /^[a-zA-Z][a-zA-Z'-]{0,63}$/; // 防滥用/路径注入：仅英文字母开头 + 字母/'/-，≤64 字符
+const AUDIO_TTL_SECONDS = 2592000; // 30 天
+
+// 缓存 key：/audio 路由与预取函数必须共用同一构造（完整请求 URL），保证预取写入后 /audio 能命中
+function audioCacheKey(origin, word) {
+  return `${origin}/audio?word=${encodeURIComponent(word)}`;
+}
+
+// 按 word 查 D1 构造候选音源列表：dictionaryapi mp3 优先，有道兜底
+// D1 里存的 mp3 地址不少已失效（404），所以必须保留有道作为第二候选，而不是二选一
+async function resolveAudioUpstreams(env, word) {
+  const youdao = `https://dict.youdao.com/dictvoice?type=2&audio=${encodeURIComponent(word)}`;
+  const row = await env.DB.prepare('SELECT audio FROM words WHERE word = ?1')
+    .bind(word).first().catch(() => null);
+  const audio = String(row?.audio || '');
+  const candidates = audio.startsWith('http://') || audio.startsWith('https://')
+    ? [audio, youdao]
+    : [youdao];
+  return [...new Set(candidates)]; // 去重：库里若已存有道地址，避免重复请求
+}
+
+// 拉取单个上游音频：只接受 res.ok 且 content-type 含 audio 的响应，其余视为失败返回 null
+async function fetchAudioResponse(upstreamUrl) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 8000); // 上游超时 8s（AbortSignal.timeout 兼容性兜底用 AbortController）
+  try {
+    const res = await fetch(upstreamUrl, { signal: ac.signal });
+    if (!res.ok) { await res.body?.cancel().catch(() => {}); return null; }
+    const ct = res.headers.get('Content-Type') || '';
+    if (!ct.includes('audio')) { await res.body?.cancel().catch(() => {}); return null; }
+    return res;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 按候选顺序依次尝试，首个有效音频即用；全部失败返回 null（不缓存，前端 TTS 兜底）
+async function fetchFirstAvailableAudio(env, word) {
+  const candidates = await resolveAudioUpstreams(env, word);
+  for (const url of candidates) {
+    const res = await fetchAudioResponse(url);
+    if (res) return res;
+  }
+  return null;
+}
+
+// 把成功拉到的音频包装成可缓存的响应（30 天 + 正确的 Content-Type/Accept-Ranges）
+function buildAudioResponse(res) {
+  return new Response(res.body, {
+    status: res.status,
+    headers: {
+      'Content-Type': res.headers.get('Content-Type') || 'audio/mpeg',
+      'Cache-Control': `public, max-age=${AUDIO_TTL_SECONDS}`,
+      'Accept-Ranges': 'bytes',
+    },
+  });
+}
+
+// 收录词条后的后台预取：Cache 里已有则直接跳过（幂等），否则拉上游写入缓存
+// 由 ctx.waitUntil 调用，失败静默（不缓存失败，首次点击时 /audio 会再尝试回填）
+async function primeAudioCache(env, word, origin) {
+  if (!AUDIO_WORD_RE.test(word)) return;
+  const cache = caches.default;
+  const key = new Request(audioCacheKey(origin, word));
+  if (await cache.match(key)) return; // 幂等：已缓存直接跳过
+  const res = await fetchFirstAvailableAudio(env, word);
+  if (!res) return; // 所有候选都失败，不缓存
+  const cached = buildAudioResponse(res);
+  await cache.put(key, cached.clone()); // put 会消费响应体，clone 一份再写入
+}
+
+// /audio 路由：命中缓存直接返回；未命中回源并回填缓存
+async function handleAudioRequest(req, env) {
+  const url = new URL(req.url);
+  const word = url.searchParams.get('word') || '';
+  if (!AUDIO_WORD_RE.test(word)) return new Response('invalid word', { status: 400 });
+
+  const cache = caches.default;
+  const key = new Request(audioCacheKey(url.origin, word));
+  const hit = await cache.match(key);
+  if (hit) return hit;
+
+  const res = await fetchFirstAvailableAudio(env, word);
+  if (!res) return new Response('audio unavailable', { status: 502 }); // 所有候选均失败，不缓存，前端 300ms 内走 TTS 兜底
+  const cached = buildAudioResponse(res);
+  await cache.put(key, cached.clone()); // put 会消费响应体，clone 一份再写入
+  return cached;
+}
+
 // ---- 路由 ----
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
+
+    // 音频代理：公开静态资源，放在 /api/ 判断之前，不经 Bearer 鉴权
+    if (url.pathname === '/audio' && req.method === 'GET') {
+      return handleAudioRequest(req, env);
+    }
+
     if (!url.pathname.startsWith('/api/')) {
       return env.ASSETS.fetch(req); // 静态资源
     }
@@ -43,7 +143,7 @@ export default {
     try {
       const m = url.pathname.match(/^\/api\/words\/(\d+)$/);
       if (url.pathname === '/api/words' && req.method === 'GET')  return listWords(env);
-      if (url.pathname === '/api/words' && req.method === 'POST') return addWord(env, req);
+      if (url.pathname === '/api/words' && req.method === 'POST') return addWord(env, req, ctx);
       if (m && req.method === 'PATCH')  return patchWord(env, Number(m[1]), req);
       if (m && req.method === 'DELETE') return deleteWord(env, Number(m[1]));
       if (url.pathname === '/api/password' && req.method === 'POST') return changePassword(env, req);
@@ -79,7 +179,7 @@ async function listWords(env) {
   return json({ words: results });
 }
 
-async function addWord(env, req) {
+async function addWord(env, req, ctx) {
   const body = await req.json().catch(() => null);
   const word = String(body?.word || '').trim().toLowerCase();
   if (!word || word.length > 64 || /[<>]/.test(word)) return json({ error: 'invalid word' }, 400);
@@ -97,6 +197,13 @@ async function addWord(env, req) {
   await env.DB.prepare(
     `UPDATE words SET translation = ?1, phonetic = ?2, audio = ?3, definition = ?4, updated_at = ?5 WHERE word = ?6`
   ).bind(lk.translation, lk.phonetic, lk.audio, lk.definition, Date.now(), word).run();
+
+  // 音频后台预取：写入 D1 后触发，用 ctx.waitUntil 挂到事件生命周期上，
+  // 绝不 await —— 添加单词的响应时间不被音频预取拖慢；失败静默（首次点击时回填）
+  const origin = new URL(req.url).origin;
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(primeAudioCache(env, word, origin).catch(() => {}));
+  }
 
   const row = await env.DB.prepare('SELECT * FROM words WHERE word = ?1').bind(word).first();
   return json({ word: row, lookup: lk }, 201);

@@ -10,8 +10,8 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icons/icon-192.png">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
-  <title>biscuit v1103g · 背单词</title>
-  <link rel="stylesheet" href="/style.css?v=1103g">
+  <title>biscuit v1103h · 背单词</title>
+  <link rel="stylesheet" href="/style.css?v=1103h">
 </head>
 <body>
   <header>
@@ -122,12 +122,9 @@
         <h3>翻译 API</h3>
         <label class="set-line">服务商<select id="api-provider">
           <option value="azure">Azure Translator</option>
-          <option value="baidu">百度翻译（未接入）</option>
-          <option value="tencent">腾讯云翻译（未接入）</option>
-          <option value="deepl">DeepL（未接入）</option>
         </select></label>
         <label class="set-line">API Key<input type="text" id="api-key" placeholder="粘贴 Azure Key" autocomplete="off"></label>
-        <p class="set-note">Key 只存在本设备 localStorage，查询时经 Worker 转发。目前仅 Azure 生效，其余选项为占位。</p>
+        <p class="set-note">翻译由 Azure Translator 提供。Key 会随设置同步到云端；查询时经 Worker 转发。</p>
       </div>
     </div>
   </section>
@@ -142,6 +139,6 @@
       </div>
     </form>
   </dialog>
-  <script src="/app.js?v=1103g"></script>
+  <script src="/app.js?v=1103h"></script>
 </body>
 </html>
